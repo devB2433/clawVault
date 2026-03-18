@@ -1,0 +1,39 @@
+# ─── Stage 1: Build ──────────────────────────────────────────────────────────
+FROM golang:1.23-bookworm AS builder
+
+WORKDIR /build
+
+# 先复制 go.mod / go.sum，利用缓存层
+COPY api/go.mod api/go.sum* ./
+RUN go mod download
+
+# 复制源码
+COPY api/ ./
+
+# 编译
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /blingsec-api ./cmd/api
+
+# ─── Stage 2: Runtime ────────────────────────────────────────────────────────
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# 创建非 root 用户
+RUN useradd -m -u 1000 -s /bin/bash blingsec
+
+COPY --from=builder /blingsec-api /usr/local/bin/blingsec-api
+
+USER blingsec
+
+ENV GIN_MODE=release
+ENV VAULT_MODE=server
+ENV DAEMON_URL=http://daemon:50001
+
+EXPOSE 50002
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+    CMD curl -sf http://localhost:50002/health || exit 1
+
+ENTRYPOINT ["/usr/local/bin/blingsec-api"]

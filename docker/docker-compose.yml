@@ -1,0 +1,84 @@
+version: '3.9'
+
+# ─── Blingsec Vault — Server Mode Stack ──────────────────────────────────────
+#
+# 端口分配：
+#   50000  frontend (nginx, 对外)
+#   50001  daemon   (内网专用，不对外暴露)
+#   50002  api      (内网，由 nginx 反代)
+#
+# 启动：
+#   docker compose -f docker/docker-compose.yml up -d
+#
+# 如需自定义 JWT 密钥，将 JWT_SECRET 写入 docker/.env 文件：
+#   JWT_SECRET=your_very_long_random_secret_here
+
+services:
+  # ── Daemon (Rust) ─────────────────────────────────────────────────────────
+  daemon:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.daemon
+    restart: unless-stopped
+    environment:
+      - VAULT_MODE=server
+      - VAULT_DATA_DIR=/data/vaults
+      - RUST_LOG=info
+    volumes:
+      - vault_data:/data/vaults
+    ports:
+      # 仅绑定本地回环，API 容器通过内部网络访问
+      - "127.0.0.1:50001:50001"
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:50001/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # ── API (Go) ──────────────────────────────────────────────────────────────
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.api
+    restart: unless-stopped
+    environment:
+      - VAULT_MODE=server
+      - DAEMON_URL=http://daemon:50001
+      - JWT_SECRET=${JWT_SECRET:-change_me_in_production_use_a_long_random_string}
+      - GIN_MODE=release
+    networks:
+      - backend
+    depends_on:
+      daemon:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:50002/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  # ── Frontend (nginx) ──────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:50000:50000"
+    networks:
+      - backend
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  vault_data:
+    driver: local
+
+networks:
+  backend:
+    driver: bridge

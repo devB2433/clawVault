@@ -1,0 +1,4 @@
+# Windows 下若报错 "linker link.exe not found"（未安装 Visual Studio）：
+#   使用 GNU 工具链编译：rustup default stable-x86_64-pc-windows-gnu
+#   然后 cargo build --release 即可。
+#   或单次指定目标：cargo build --release --target x86_64-pc-windows-gnu

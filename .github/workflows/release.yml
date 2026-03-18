@@ -1,0 +1,173 @@
+name: Release Resolver
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_name: blingsec-resolver.exe
+            asset_name: blingsec-resolver-windows-x86_64.exe
+
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact_name: blingsec-resolver
+            asset_name: blingsec-resolver-linux-x86_64
+
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            artifact_name: blingsec-resolver
+            asset_name: blingsec-resolver-linux-aarch64
+            cross: true
+
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            artifact_name: blingsec-resolver
+            asset_name: blingsec-resolver-macos-x86_64
+
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact_name: blingsec-resolver
+            asset_name: blingsec-resolver-macos-aarch64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross (for cross-compilation)
+        if: matrix.cross == true
+        run: cargo install cross --git https://github.com/cross-rs/cross
+
+      - name: Build (native)
+        if: matrix.cross != true
+        working-directory: resolver
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Build (cross)
+        if: matrix.cross == true
+        working-directory: resolver
+        run: cross build --release --target ${{ matrix.target }}
+
+      - name: Rename artifact
+        shell: bash
+        run: |
+          src="resolver/target/${{ matrix.target }}/release/${{ matrix.artifact_name }}"
+          dst="${{ matrix.asset_name }}"
+          cp "$src" "$dst"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset_name }}
+          path: ${{ matrix.asset_name }}
+
+  release:
+    name: Create Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create checksums
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Extract changelog for this version
+        id: changelog
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          echo "tag=${TAG}" >> $GITHUB_OUTPUT
+          echo "Publishing release ${TAG}"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.changelog.outputs.tag }}
+          name: "Blingsec Resolver ${{ steps.changelog.outputs.tag }}"
+          body: |
+            ## Blingsec Resolver ${{ steps.changelog.outputs.tag }}
+
+            OpenClaw SecretRef exec provider for Blingsec Vault.
+
+            ### 下载
+
+            | 平台 | 文件 |
+            |------|------|
+            | Windows x86_64 | `blingsec-resolver-windows-x86_64.exe` |
+            | Linux x86_64   | `blingsec-resolver-linux-x86_64` |
+            | Linux aarch64  | `blingsec-resolver-linux-aarch64` |
+            | macOS x86_64   | `blingsec-resolver-macos-x86_64` |
+            | macOS aarch64  | `blingsec-resolver-macos-aarch64` |
+
+            ### 使用方式
+
+            **本地模式（默认）：**
+            ```
+            blingsec-resolver <PROVIDER_ID>
+            ```
+
+            **远程服务端模式：**
+            ```
+            blingsec-resolver \
+              --daemon-url https://vault.example.com:50001 \
+              --token YOUR_API_TOKEN \
+              <PROVIDER_ID>
+            ```
+
+            或通过环境变量：
+            ```
+            export BLINGSEC_DAEMON_URL=https://vault.example.com:50001
+            export BLINGSEC_TOKEN=your_api_token
+            blingsec-resolver <PROVIDER_ID>
+            ```
+
+            **子字段语法（用于用户名密码凭证）：**
+            ```
+            blingsec-resolver my-provider#username
+            blingsec-resolver my-provider#password
+            ```
+
+            ### 校验文件完整性
+
+            下载 `SHA256SUMS.txt` 后：
+            ```bash
+            sha256sum -c SHA256SUMS.txt
+            ```
+
+            ### 配置 SHA256SUMS
+            见附件 `SHA256SUMS.txt`
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            artifacts/blingsec-resolver-windows-x86_64.exe
+            artifacts/blingsec-resolver-linux-x86_64
+            artifacts/blingsec-resolver-linux-aarch64
+            artifacts/blingsec-resolver-macos-x86_64
+            artifacts/blingsec-resolver-macos-aarch64
+            artifacts/SHA256SUMS.txt

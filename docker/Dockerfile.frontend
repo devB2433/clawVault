@@ -1,0 +1,30 @@
+# ─── Stage 1: Build ──────────────────────────────────────────────────────────
+FROM node:20-bookworm AS builder
+
+WORKDIR /build
+
+# 先复制 package.json，利用缓存层
+COPY frontend/package.json frontend/package-lock.json* ./
+RUN npm ci
+
+# 复制源码
+COPY frontend/ ./
+
+# 构建生产版本
+ARG VITE_API_BASE=/api
+ENV VITE_API_BASE=${VITE_API_BASE}
+RUN npm run build
+
+# ─── Stage 2: Runtime (nginx) ────────────────────────────────────────────────
+FROM nginx:1.27-alpine
+
+# 复制构建产物
+COPY --from=builder /build/dist /usr/share/nginx/html
+
+# 自定义 nginx 配置（支持 Vue Router history 模式 + 反代 API）
+COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
+
+EXPOSE 50000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+    CMD wget -qO- http://localhost:50000/health || exit 1
